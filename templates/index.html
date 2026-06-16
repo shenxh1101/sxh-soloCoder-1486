@@ -1,0 +1,966 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>快递网点包裹分拣与派送区域规划系统</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <link rel="stylesheet" href="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.css" />
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: 'Microsoft YaHei', Arial, sans-serif; background: #f5f6fa; }
+        
+        .header {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            padding: 15px 30px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        .header h1 { font-size: 20px; }
+        .header .date { font-size: 14px; opacity: 0.9; }
+        
+        .main-container {
+            display: grid;
+            grid-template-columns: 300px 1fr 320px;
+            gap: 15px;
+            padding: 15px;
+            height: calc(100vh - 60px);
+        }
+        
+        .panel {
+            background: white;
+            border-radius: 8px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+            padding: 15px;
+            overflow-y: auto;
+        }
+        
+        .panel h3 {
+            color: #333;
+            margin-bottom: 15px;
+            padding-bottom: 10px;
+            border-bottom: 2px solid #667eea;
+            font-size: 16px;
+        }
+        
+        .btn {
+            padding: 8px 16px;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 14px;
+            transition: all 0.3s;
+        }
+        .btn-primary { background: #667eea; color: white; }
+        .btn-primary:hover { background: #5568d3; }
+        .btn-success { background: #4CAF50; color: white; }
+        .btn-success:hover { background: #45a049; }
+        .btn-warning { background: #ff9800; color: white; }
+        .btn-warning:hover { background: #e68900; }
+        .btn-danger { background: #f44336; color: white; }
+        .btn-danger:hover { background: #da190b; }
+        .btn-small { padding: 5px 10px; font-size: 12px; }
+        
+        .form-group { margin-bottom: 12px; }
+        .form-group label {
+            display: block;
+            margin-bottom: 5px;
+            color: #555;
+            font-size: 13px;
+            font-weight: bold;
+        }
+        .form-group select, .form-group input, .form-group textarea {
+            width: 100%;
+            padding: 8px;
+            border: 1px solid #ddd;
+            border-radius: 5px;
+            font-size: 13px;
+        }
+        .form-group textarea { resize: vertical; min-height: 60px; }
+        
+        .zone-list { list-style: none; }
+        .zone-item {
+            padding: 10px;
+            margin-bottom: 8px;
+            border-radius: 5px;
+            border-left: 4px solid #ccc;
+            background: #f9f9f9;
+            cursor: pointer;
+            transition: all 0.3s;
+        }
+        .zone-item:hover { background: #f0f0f0; }
+        .zone-item.active { background: #e8eaf6; border-left-color: #667eea; }
+        .zone-item .zone-name { font-weight: bold; color: #333; }
+        .zone-item .zone-count {
+            float: right;
+            background: #667eea;
+            color: white;
+            padding: 2px 8px;
+            border-radius: 10px;
+            font-size: 12px;
+        }
+        .zone-item .courier-info {
+            font-size: 12px;
+            color: #777;
+            margin-top: 5px;
+        }
+        
+        #map {
+            height: 100%;
+            border-radius: 8px;
+            overflow: hidden;
+        }
+        
+        .map-container {
+            position: relative;
+            height: 100%;
+        }
+        
+        .tabs {
+            display: flex;
+            margin-bottom: 15px;
+            border-bottom: 2px solid #eee;
+        }
+        .tab {
+            padding: 8px 16px;
+            cursor: pointer;
+            font-size: 14px;
+            color: #666;
+            border-bottom: 2px solid transparent;
+            margin-bottom: -2px;
+        }
+        .tab.active {
+            color: #667eea;
+            border-bottom-color: #667eea;
+            font-weight: bold;
+        }
+        
+        .tab-content { display: none; }
+        .tab-content.active { display: block; }
+        
+        .package-list { list-style: none; max-height: 300px; overflow-y: auto; }
+        .package-item {
+            padding: 8px;
+            border-bottom: 1px solid #eee;
+            font-size: 13px;
+        }
+        .package-item:last-child { border-bottom: none; }
+        .package-item .tracking { color: #333; font-weight: bold; }
+        .package-item .address { color: #777; margin-top: 3px; }
+        .package-item .status {
+            display: inline-block;
+            padding: 2px 6px;
+            border-radius: 3px;
+            font-size: 11px;
+            margin-top: 3px;
+        }
+        .status-sorted { background: #c8e6c9; color: #2e7d32; }
+        .status-pending { background: #ffe0b2; color: #e65100; }
+        .status-delivering { background: #b3e5fc; color: #01579b; }
+        .status-exception { background: #ffcdd2; color: #c62828; }
+        
+        .stat-card {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            padding: 15px;
+            border-radius: 8px;
+            margin-bottom: 10px;
+        }
+        .stat-card .number { font-size: 28px; font-weight: bold; }
+        .stat-card .label { font-size: 13px; opacity: 0.9; }
+        
+        .courier-stat {
+            padding: 10px;
+            background: #f9f9f9;
+            border-radius: 5px;
+            margin-bottom: 8px;
+        }
+        .courier-stat .name { font-weight: bold; color: #333; }
+        .courier-stat .detail {
+            font-size: 12px;
+            color: #666;
+            margin-top: 5px;
+            display: flex;
+            justify-content: space-between;
+        }
+        
+        .file-upload {
+            border: 2px dashed #ddd;
+            border-radius: 8px;
+            padding: 20px;
+            text-align: center;
+            cursor: pointer;
+            transition: all 0.3s;
+        }
+        .file-upload:hover { border-color: #667eea; background: #f8f9ff; }
+        .file-upload input { display: none; }
+        .file-upload .icon { font-size: 32px; color: #999; }
+        .file-upload .text { color: #666; margin-top: 10px; font-size: 13px; }
+        
+        .alert {
+            padding: 10px;
+            border-radius: 5px;
+            margin-bottom: 10px;
+            font-size: 13px;
+        }
+        .alert-success { background: #d4edda; color: #155724; }
+        .alert-error { background: #f8d7da; color: #721c24; }
+        .alert-info { background: #d1ecf1; color: #0c5460; }
+        
+        .map-controls {
+            position: absolute;
+            top: 10px;
+            right: 10px;
+            z-index: 1000;
+            background: white;
+            padding: 10px;
+            border-radius: 8px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.2);
+        }
+        
+        .exception-item {
+            padding: 10px;
+            background: #fff3f3;
+            border-radius: 5px;
+            margin-bottom: 8px;
+            border-left: 3px solid #f44336;
+        }
+        .exception-item .type { font-weight: bold; color: #c62828; font-size: 13px; }
+        .exception-item .tracking { color: #333; font-size: 12px; margin-top: 3px; }
+        .exception-item .desc { color: #666; font-size: 12px; margin-top: 3px; }
+        .exception-item .time { color: #999; font-size: 11px; margin-top: 5px; }
+        
+        .action-buttons {
+            display: flex;
+            gap: 8px;
+            margin-top: 10px;
+            flex-wrap: wrap;
+        }
+        
+        .draw-hint {
+            background: #fff3cd;
+            color: #856404;
+            padding: 8px;
+            border-radius: 5px;
+            font-size: 12px;
+            margin-bottom: 10px;
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>📦 快递网点包裹分拣与派送区域规划系统</h1>
+        <div class="date" id="currentDate"></div>
+    </div>
+    
+    <div class="main-container">
+        <div class="panel">
+            <h3>📋 分拣清单</h3>
+            
+            <div class="form-group">
+                <label>导入包裹CSV</label>
+                <div class="file-upload" onclick="document.getElementById('csvFile').click()">
+                    <div class="icon">📁</div>
+                    <div class="text">点击上传CSV文件<br>（运单号,收件人地址,邮政编码）</div>
+                    <input type="file" id="csvFile" accept=".csv" onchange="importCSV()">
+                </div>
+            </div>
+            
+            <div id="importResult"></div>
+            
+            <ul class="zone-list" id="zoneList"></ul>
+            
+            <div class="action-buttons">
+                <button class="btn btn-primary btn-small" onclick="exportSorting()">导出分拣清单</button>
+            </div>
+        </div>
+        
+        <div class="map-container">
+            <div class="map-controls">
+                <label style="font-size: 13px; color: #555;">绘制模式：</label>
+                <select id="drawMode" onchange="toggleDrawMode()">
+                    <option value="">查看模式</option>
+                    <option value="polygon">绘制区域</option>
+                </select>
+            </div>
+            <div id="map"></div>
+        </div>
+        
+        <div class="panel">
+            <div class="tabs">
+                <div class="tab active" onclick="switchTab('zone')">区域管理</div>
+                <div class="tab" onclick="switchTab('delivery')">派送规划</div>
+                <div class="tab" onclick="switchTab('report')">派送日报</div>
+                <div class="tab" onclick="switchTab('exception')">异常件</div>
+            </div>
+            
+            <div class="tab-content active" id="tab-zone">
+                <h3>🗺️ 区域详情</h3>
+                <div id="zoneDetail">
+                    <p style="color: #999; font-size: 13px;">请在左侧选择一个区域</p>
+                </div>
+            </div>
+            
+            <div class="tab-content" id="tab-delivery">
+                <h3>🚚 派送规划</h3>
+                
+                <div class="form-group">
+                    <label>选择区域</label>
+                    <select id="deliveryZone">
+                        <option value="">请选择区域</option>
+                    </select>
+                </div>
+                
+                <div class="form-group">
+                    <label>分配派送员</label>
+                    <select id="courierSelect">
+                        <option value="">请选择派送员</option>
+                    </select>
+                </div>
+                
+                <button class="btn btn-success" onclick="assignCourier()" style="width: 100%; margin-bottom: 10px;">
+                    分配派送员
+                </button>
+                
+                <button class="btn btn-primary" onclick="planDelivery()" style="width: 100%;">
+                    规划派送路线
+                </button>
+                
+                <div id="routeResult" style="margin-top: 15px;"></div>
+                
+                <div class="action-buttons">
+                    <button class="btn btn-warning btn-small" onclick="exportRoute()">导出派送路线</button>
+                </div>
+            </div>
+            
+            <div class="tab-content" id="tab-report">
+                <h3>📊 派送日报</h3>
+                <div id="dailyReport"></div>
+            </div>
+            
+            <div class="tab-content" id="tab-exception">
+                <h3>⚠️ 异常件登记</h3>
+                
+                <div class="form-group">
+                    <label>运单号</label>
+                    <input type="text" id="exceptionTracking" placeholder="请输入运单号">
+                </div>
+                
+                <div class="form-group">
+                    <label>异常类型</label>
+                    <select id="exceptionType">
+                        <option value="">请选择类型</option>
+                        <option value="拒收">拒收</option>
+                        <option value="地址错误">地址错误</option>
+                        <option value="联系不上">联系不上</option>
+                        <option value="包裹破损">包裹破损</option>
+                        <option value="其他">其他</option>
+                    </select>
+                </div>
+                
+                <div class="form-group">
+                    <label>异常描述</label>
+                    <textarea id="exceptionDesc" placeholder="请描述异常情况"></textarea>
+                </div>
+                
+                <div class="form-group">
+                    <label>登记人</label>
+                    <input type="text" id="exceptionReporter" placeholder="请输入姓名">
+                </div>
+                
+                <button class="btn btn-danger" onclick="reportException()" style="width: 100%;">
+                    登记异常件
+                </button>
+                
+                <div style="margin-top: 15px;">
+                    <h4 style="font-size: 14px; color: #333; margin-bottom: 10px;">异常件列表</h4>
+                    <div id="exceptionList"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+    
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.js"></script>
+    <script>
+        let map;
+        let drawnItems;
+        let zones = [];
+        let packages = [];
+        let selectedZoneId = null;
+        let zonePolygons = {};
+        let packageMarkers = {};
+        let drawControl;
+        
+        document.getElementById('currentDate').textContent = new Date().toLocaleDateString('zh-CN', {
+            year: 'numeric', month: 'long', day: 'numeric', weekday: 'long'
+        });
+        
+        function initMap() {
+            map = L.map('map').setView([39.9042, 116.4074], 12);
+            
+            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                attribution: '© OpenStreetMap contributors'
+            }).addTo(map);
+            
+            drawnItems = new L.FeatureGroup();
+            map.addLayer(drawnItems);
+            
+            drawControl = new L.Control.Draw({
+                edit: {
+                    featureGroup: drawnItems,
+                    edit: false,
+                    remove: false
+                },
+                draw: {
+                    polygon: {
+                        allowIntersection: false,
+                        showArea: true,
+                        shapeOptions: {
+                            color: '#667eea'
+                        }
+                    },
+                    polyline: false,
+                    rectangle: false,
+                    circle: false,
+                    marker: false,
+                    circlemarker: false
+                }
+            });
+            map.addControl(drawControl);
+            
+            map.on(L.Draw.Event.CREATED, function(e) {
+                const layer = e.layer;
+                const coords = layer.getLatLngs()[0].map(latlng => [latlng.lat, latlng.lng]);
+                
+                if (selectedZoneId) {
+                    saveZonePolygon(selectedZoneId, coords, layer);
+                } else {
+                    alert('请先在左侧选择一个区域');
+                }
+            });
+            
+            map.on('draw:drawstart', function() {
+                if (!selectedZoneId) {
+                    alert('请先在左侧选择一个区域');
+                }
+            });
+            
+            loadZones();
+            loadPackages();
+            loadCouriers();
+            loadExceptions();
+            loadDailyReport();
+        }
+        
+        function toggleDrawMode() {
+            const mode = document.getElementById('drawMode').value;
+            if (mode === 'polygon') {
+                if (!selectedZoneId) {
+                    alert('请先在左侧选择一个区域');
+                    document.getElementById('drawMode').value = '';
+                    return;
+                }
+            }
+        }
+        
+        function loadZones() {
+            fetch('/api/zones')
+                .then(res => res.json())
+                .then(data => {
+                    zones = data;
+                    renderZoneList();
+                    renderZoneSelect();
+                    
+                    zones.forEach(zone => {
+                        if (zone.polygon_coords) {
+                            try {
+                                const coords = eval(zone.polygon_coords);
+                                drawZonePolygon(zone, coords);
+                            } catch(e) {}
+                        }
+                    });
+                });
+        }
+        
+        function drawZonePolygon(zone, coords) {
+            if (zonePolygons[zone.id]) {
+                map.removeLayer(zonePolygons[zone.id]);
+            }
+            
+            const latlngs = coords.map(c => [c[0], c[1]]);
+            const polygon = L.polygon(latlngs, {
+                color: zone.color,
+                fillColor: zone.color,
+                fillOpacity: 0.3,
+                weight: 2
+            }).addTo(map);
+            
+            polygon.bindPopup(`<b>${zone.name}</b><br>邮编前缀: ${zone.code_prefix}`);
+            zonePolygons[zone.id] = polygon;
+        }
+        
+        function saveZonePolygon(zoneId, coords, layer) {
+            const zone = zones.find(z => z.id === zoneId);
+            
+            if (zone.polygon_coords) {
+                try {
+                    const oldCoords = eval(zone.polygon_coords);
+                    const oldLatlngs = oldCoords.map(c => [c[0], c[1]]);
+                    if (zonePolygons[zoneId]) {
+                        map.removeLayer(zonePolygons[zoneId]);
+                    }
+                } catch(e) {}
+            }
+            
+            fetch(`/api/zones/${zoneId}/polygon`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ coordinates: coords })
+            }).then(res => res.json())
+              .then(data => {
+                  if (data.success) {
+                      loadZones();
+                      loadPackages();
+                      showAlert('区域边界保存成功，已重新匹配包裹', 'success');
+                  }
+              });
+        }
+        
+        function renderZoneList() {
+            fetch('/api/packages/sorting-summary')
+                .then(res => res.json())
+                .then(data => {
+                    const list = document.getElementById('zoneList');
+                    list.innerHTML = '';
+                    
+                    data.forEach(item => {
+                        const li = document.createElement('li');
+                        li.className = 'zone-item' + (item.zone_id === selectedZoneId ? ' active' : '');
+                        li.style.borderLeftColor = item.color;
+                        li.onclick = () => selectZone(item.zone_id);
+                        
+                        const zone = zones.find(z => z.id === item.zone_id);
+                        const courierName = zone ? zone.courier_name : null;
+                        
+                        li.innerHTML = `
+                            <span class="zone-name">${item.zone_name}</span>
+                            <span class="zone-count">${item.count}件</span>
+                            ${courierName ? `<div class="courier-info">派送员: ${courierName}</div>` : ''}
+                        `;
+                        list.appendChild(li);
+                    });
+                });
+        }
+        
+        function renderZoneSelect() {
+            const select = document.getElementById('deliveryZone');
+            select.innerHTML = '<option value="">请选择区域</option>';
+            zones.forEach(zone => {
+                const option = document.createElement('option');
+                option.value = zone.id;
+                option.textContent = zone.name;
+                select.appendChild(option);
+            });
+        }
+        
+        function selectZone(zoneId) {
+            selectedZoneId = zoneId;
+            renderZoneList();
+            showZoneDetail(zoneId);
+            
+            if (zoneId && zonePolygons[zoneId]) {
+                map.fitBounds(zonePolygons[zoneId].getBounds());
+            }
+        }
+        
+        function showZoneDetail(zoneId) {
+            const detail = document.getElementById('zoneDetail');
+            
+            if (zoneId === null) {
+                detail.innerHTML = '<p style="color: #999; font-size: 13px;">待人工处理区域</p>';
+                loadPackagesByZone(null);
+                return;
+            }
+            
+            const zone = zones.find(z => z.id === zoneId);
+            if (!zone) return;
+            
+            detail.innerHTML = `
+                <div class="form-group">
+                    <label>区域名称</label>
+                    <div style="padding: 8px; background: #f5f5f5; border-radius: 5px; font-weight: bold; color: ${zone.color};">
+                        ${zone.name}
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label>邮编前缀</label>
+                    <div style="padding: 8px; background: #f5f5f5; border-radius: 5px;">
+                        ${zone.code_prefix}
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label>派送员</label>
+                    <div style="padding: 8px; background: #f5f5f5; border-radius: 5px;">
+                        ${zone.courier_name || '未分配'}
+                    </div>
+                </div>
+                <div class="draw-hint">
+                    💡 选择"绘制区域"模式后，在地图上点击绘制多边形，双击完成
+                </div>
+                <p style="font-size: 12px; color: #666; margin-top: 10px;">
+                    区域多边形优先级高于邮政编码匹配
+                </p>
+            `;
+            
+            loadPackagesByZone(zoneId);
+        }
+        
+        function loadPackages() {
+            fetch('/api/packages/all')
+                .then(res => res.json())
+                .then(data => {
+                    packages = data;
+                    renderPackageMarkers();
+                });
+        }
+        
+        function renderPackageMarkers() {
+            Object.values(packageMarkers).forEach(marker => map.removeLayer(marker));
+            packageMarkers = {};
+            
+            packages.forEach(pkg => {
+                if (pkg.latitude && pkg.longitude) {
+                    const zone = zones.find(z => z.id === pkg.zone_id);
+                    const color = zone ? zone.color : '#999';
+                    
+                    const icon = L.divIcon({
+                        className: 'custom-marker',
+                        html: `<div style="width:12px;height:12px;background:${color};border:2px solid white;border-radius:50%;box-shadow:0 1px 3px rgba(0,0,0,0.3);"></div>`,
+                        iconSize: [12, 12],
+                        iconAnchor: [6, 6]
+                    });
+                    
+                    const marker = L.marker([pkg.latitude, pkg.longitude], { icon: icon })
+                        .addTo(map)
+                        .bindPopup(`
+                            <b>${pkg.tracking_number}</b><br>
+                            ${pkg.recipient_address}<br>
+                            区域: ${pkg.zone_name || '待人工处理'}<br>
+                            状态: ${getStatusText(pkg.status)}
+                        `);
+                    
+                    packageMarkers[pkg.id] = marker;
+                }
+            });
+        }
+        
+        function getStatusText(status) {
+            const map = {
+                'pending': '待分拣',
+                'sorted': '已分拣',
+                'delivering': '派送中',
+                'exception': '异常',
+                'delivered': '已签收'
+            };
+            return map[status] || status;
+        }
+        
+        function loadPackagesByZone(zoneId) {
+            fetch(`/api/packages?zone_id=${zoneId || ''}&per_page=50`)
+                .then(res => res.json())
+                .then(data => {
+                    const detail = document.getElementById('zoneDetail');
+                    let html = detail.innerHTML;
+                    
+                    html += `<div style="margin-top: 15px;">
+                        <h4 style="font-size: 14px; color: #333; margin-bottom: 10px;">包裹列表 (共${data.total}件)</h4>
+                        <ul class="package-list">`;
+                    
+                    data.packages.forEach(pkg => {
+                        html += `
+                            <li class="package-item">
+                                <div class="tracking">${pkg.tracking_number}</div>
+                                <div class="address">${pkg.recipient_address}</div>
+                                <span class="status status-${pkg.status}">${getStatusText(pkg.status)}</span>
+                            </li>
+                        `;
+                    });
+                    
+                    html += '</ul></div>';
+                    detail.innerHTML = html;
+                });
+        }
+        
+        function loadCouriers() {
+            fetch('/api/couriers')
+                .then(res => res.json())
+                .then(data => {
+                    const select = document.getElementById('courierSelect');
+                    select.innerHTML = '<option value="">请选择派送员</option>';
+                    data.forEach(courier => {
+                        const option = document.createElement('option');
+                        option.value = courier.id;
+                        option.textContent = courier.name;
+                        select.appendChild(option);
+                    });
+                });
+        }
+        
+        function assignCourier() {
+            const zoneId = document.getElementById('deliveryZone').value;
+            const courierId = document.getElementById('courierSelect').value;
+            
+            if (!zoneId) {
+                alert('请选择区域');
+                return;
+            }
+            
+            fetch(`/api/zones/${zoneId}/courier`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ courier_id: courierId ? parseInt(courierId) : null })
+            }).then(res => res.json())
+              .then(data => {
+                  if (data.success) {
+                      loadZones();
+                      showAlert('派送员分配成功', 'success');
+                  }
+              });
+        }
+        
+        function planDelivery() {
+            const zoneId = document.getElementById('deliveryZone').value;
+            
+            if (!zoneId) {
+                alert('请选择区域');
+                return;
+            }
+            
+            fetch('/api/delivery/plan', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ zone_id: parseInt(zoneId) })
+            }).then(res => res.json())
+              .then(data => {
+                  if (data.error) {
+                      showAlert(data.error, 'error');
+                      return;
+                  }
+                  
+                  const result = document.getElementById('routeResult');
+                  result.innerHTML = `
+                      <div class="stat-card" style="background: linear-gradient(135deg, #4CAF50, #45a049);">
+                          <div class="label">派送路线已生成</div>
+                      </div>
+                      <div class="courier-stat">
+                          <div class="name">${data.route.courier_name}</div>
+                          <div class="detail">
+                              <span>区域: ${data.route.zone_name}</span>
+                          </div>
+                          <div class="detail">
+                              <span>包裹数: ${data.route.package_count}件</span>
+                              <span>总里程: ${data.route.total_distance}km</span>
+                          </div>
+                          <div class="detail">
+                              <span>预计时长: ${data.route.estimated_duration}分钟</span>
+                          </div>
+                      </div>
+                  `;
+                  
+                  loadPackages();
+                  loadDailyReport();
+                  showAlert('派送路线规划成功', 'success');
+              });
+        }
+        
+        function importCSV() {
+            const file = document.getElementById('csvFile').files[0];
+            if (!file) return;
+            
+            const formData = new FormData();
+            formData.append('file', file);
+            
+            fetch('/api/packages/import', {
+                method: 'POST',
+                body: formData
+            }).then(res => res.json())
+              .then(data => {
+                  const result = document.getElementById('importResult');
+                  
+                  if (data.error) {
+                      result.innerHTML = `<div class="alert alert-error">${data.error}</div>`;
+                      return;
+                  }
+                  
+                  let html = `<div class="alert alert-success">成功导入 ${data.imported} 个包裹</div>`;
+                  
+                  if (data.errors && data.errors.length > 0) {
+                      html += `<div class="alert alert-error">
+                          警告：${data.errors.length} 条记录导入失败<br>
+                          <small>${data.errors.slice(0, 3).join('<br>')}</small>
+                      </div>`;
+                  }
+                  
+                  result.innerHTML = html;
+                  loadZones();
+                  loadPackages();
+                  loadDailyReport();
+              });
+        }
+        
+        function exportSorting() {
+            const zoneId = selectedZoneId !== null ? selectedZoneId : 0;
+            window.open(`/api/export/sorting/${zoneId}`, '_blank');
+        }
+        
+        function exportRoute() {
+            const courierId = document.getElementById('courierSelect').value;
+            if (!courierId) {
+                alert('请选择派送员');
+                return;
+            }
+            window.open(`/api/export/route/${courierId}`, '_blank');
+        }
+        
+        function loadDailyReport() {
+            fetch('/api/daily-report')
+                .then(res => res.json())
+                .then(data => {
+                    const report = document.getElementById('dailyReport');
+                    report.innerHTML = `
+                        <div class="stat-card">
+                            <div class="number">${data.total_packages}</div>
+                            <div class="label">今日总包裹</div>
+                        </div>
+                        <div class="stat-card" style="background: linear-gradient(135deg, #ff9800, #f57c00);">
+                            <div class="number">${data.pending_packages}</div>
+                            <div class="label">待人工处理</div>
+                        </div>
+                        <div class="stat-card" style="background: linear-gradient(135deg, #f44336, #d32f2f);">
+                            <div class="number">${data.exception_count}</div>
+                            <div class="label">异常件</div>
+                        </div>
+                        <div class="stat-card" style="background: linear-gradient(135deg, #4CAF50, #388E3C);">
+                            <div class="number">${data.total_distance} km</div>
+                            <div class="label">总派送里程</div>
+                        </div>
+                        
+                        <h4 style="font-size: 14px; color: #333; margin: 15px 0 10px;">派送员统计</h4>
+                        ${data.courier_stats.map(s => `
+                            <div class="courier-stat">
+                                <div class="name">${s.courier_name}</div>
+                                <div class="detail">
+                                    <span>${s.package_count}件</span>
+                                    <span>${s.total_distance}km</span>
+                                    <span>${s.estimated_duration}分钟</span>
+                                </div>
+                            </div>
+                        `).join('')}
+                        
+                        <h4 style="font-size: 14px; color: #333; margin: 15px 0 10px;">区域统计</h4>
+                        ${data.zone_stats.map(s => `
+                            <div class="courier-stat">
+                                <div class="name">${s.zone_name}</div>
+                                <div class="detail">
+                                    <span>${s.package_count}件</span>
+                                </div>
+                            </div>
+                        `).join('')}
+                    `;
+                });
+        }
+        
+        function reportException() {
+            const tracking = document.getElementById('exceptionTracking').value.trim();
+            const type = document.getElementById('exceptionType').value;
+            const desc = document.getElementById('exceptionDesc').value.trim();
+            const reporter = document.getElementById('exceptionReporter').value.trim();
+            
+            if (!tracking) {
+                alert('请输入运单号');
+                return;
+            }
+            if (!type) {
+                alert('请选择异常类型');
+                return;
+            }
+            
+            fetch('/api/exceptions', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    tracking_number: tracking,
+                    exception_type: type,
+                    description: desc,
+                    reported_by: reporter
+                })
+            }).then(res => res.json())
+              .then(data => {
+                  if (data.error) {
+                      showAlert(data.error, 'error');
+                      return;
+                  }
+                  
+                  showAlert('异常件登记成功', 'success');
+                  document.getElementById('exceptionTracking').value = '';
+                  document.getElementById('exceptionType').value = '';
+                  document.getElementById('exceptionDesc').value = '';
+                  loadExceptions();
+                  loadZones();
+                  loadPackages();
+                  loadDailyReport();
+              });
+        }
+        
+        function loadExceptions() {
+            fetch('/api/exceptions?per_page=20')
+                .then(res => res.json())
+                .then(data => {
+                    const list = document.getElementById('exceptionList');
+                    
+                    if (data.exceptions.length === 0)
+                        list.innerHTML = '<p style="color: #999; font-size: 13px; text-align: center;">暂无异常件</p>';
+                    else
+                        list.innerHTML = data.exceptions.map(exc => `
+                            <div class="exception-item">
+                                <div class="type">${exc.exception_type}</div>
+                                <div class="tracking">运单号: ${exc.tracking_number}</div>
+                                <div class="desc">${exc.description || '无描述'}</div>
+                                <div class="time">${exc.created_at} · ${exc.reported_by || '未知'}</div>
+                            </div>
+                        `).join('');
+                });
+        }
+        
+        function switchTab(tabName) {
+            document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+            document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
+            
+            event.target.classList.add('active');
+            document.getElementById('tab-' + tabName).classList.add('active');
+            
+            if (tabName === 'report') {
+                loadDailyReport();
+            } else if (tabName === 'exception') {
+                loadExceptions();
+            }
+        }
+        
+        function showAlert(message, type) {
+            const result = document.getElementById('importResult');
+            result.innerHTML = `<div class="alert alert-${type}">${message}</div>`;
+            
+            setTimeout(() => {
+                if (result.innerHTML.includes(message)) {
+                    result.innerHTML = '';
+                }
+            }, 3000);
+        }
+        
+        window.onload = initMap;
+    </script>
+</body>
+</html>
