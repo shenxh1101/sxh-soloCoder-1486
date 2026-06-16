@@ -33,7 +33,9 @@ def get_zones():
             'center_lat': zone.center_lat,
             'center_lng': zone.center_lng,
             'courier_id': zone.courier_id,
-            'courier_name': zone.courier.name if zone.courier else None
+            'courier_name': zone.courier.name if zone.courier else None,
+            'verified': zone.verified,
+            'verified_at': zone.verified_at.strftime('%Y-%m-%d %H:%M:%S') if zone.verified_at else None
         })
     return jsonify(result)
 
@@ -54,6 +56,9 @@ def update_zone_polygon(zone_id):
         zone.polygon_coords = None
         zone.center_lat = None
         zone.center_lng = None
+
+    zone.verified = False
+    zone.verified_at = None
     
     db.session.commit()
     
@@ -77,6 +82,8 @@ def assign_courier_to_zone(zone_id):
         if not courier:
             return jsonify({'error': '派送员不存在'}), 404
         zone.courier_id = courier_id
+        zone.verified = False
+        zone.verified_at = None
         
         packages = Package.query.filter_by(zone_id=zone_id, is_exception=False).all()
         for pkg in packages:
@@ -111,6 +118,9 @@ def rematch_all_packages():
                 continue
         
         if matched_zone:
+            if pkg.zone_id != matched_zone.id and matched_zone.verified:
+                matched_zone.verified = False
+                matched_zone.verified_at = None
             pkg.zone_id = matched_zone.id
             pkg.zone_name = matched_zone.name
             if matched_zone.courier_id:
@@ -127,6 +137,9 @@ def rematch_all_packages():
                         break
                 
                 if fallback_zone:
+                    if pkg.zone_id != fallback_zone.id and fallback_zone.verified:
+                        fallback_zone.verified = False
+                        fallback_zone.verified_at = None
                     pkg.zone_id = fallback_zone.id
                     pkg.zone_name = fallback_zone.name
                     if fallback_zone.courier_id:
@@ -134,11 +147,21 @@ def rematch_all_packages():
                     if pkg.status == 'pending':
                         pkg.status = 'sorted'
                 else:
+                    if pkg.zone_id:
+                        old_zone = Zone.query.get(pkg.zone_id)
+                        if old_zone and old_zone.verified:
+                            old_zone.verified = False
+                            old_zone.verified_at = None
                     pkg.zone_id = None
                     pkg.zone_name = None
                     pkg.courier_id = None
                     pkg.status = 'pending'
             else:
+                if pkg.zone_id:
+                    old_zone = Zone.query.get(pkg.zone_id)
+                    if old_zone and old_zone.verified:
+                        old_zone.verified = False
+                        old_zone.verified_at = None
                 pkg.zone_id = None
                 pkg.zone_name = None
                 pkg.courier_id = None
@@ -245,6 +268,9 @@ def import_packages():
                 matched_zone = match_package_to_zone(pkg)
                 
                 if matched_zone:
+                    if matched_zone.verified:
+                        matched_zone.verified = False
+                        matched_zone.verified_at = None
                     pkg.zone_id = matched_zone.id
                     pkg.zone_name = matched_zone.name
                     if matched_zone.courier_id:
@@ -358,7 +384,8 @@ def get_sorting_summary():
             'zone_id': zone.id,
             'zone_name': zone.name,
             'color': zone.color,
-            'count': count
+            'count': count,
+            'verified': zone.verified
         })
     
     pending_count = Package.query.filter(Package.zone_id.is_(None)).count()
@@ -381,12 +408,25 @@ def update_package(package_id):
         if data['zone_id']:
             zone = Zone.query.get(data['zone_id'])
             if zone:
+                if zone.verified:
+                    zone.verified = False
+                    zone.verified_at = None
+                if pkg.zone_id and pkg.zone_id != zone.id:
+                    old_zone = Zone.query.get(pkg.zone_id)
+                    if old_zone and old_zone.verified:
+                        old_zone.verified = False
+                        old_zone.verified_at = None
                 pkg.zone_id = zone.id
                 pkg.zone_name = zone.name
                 pkg.status = 'sorted'
                 if zone.courier_id:
                     pkg.courier_id = zone.courier_id
         else:
+            if pkg.zone_id:
+                old_zone = Zone.query.get(pkg.zone_id)
+                if old_zone and old_zone.verified:
+                    old_zone.verified = False
+                    old_zone.verified_at = None
             pkg.zone_id = None
             pkg.zone_name = None
             pkg.courier_id = None
@@ -441,6 +481,12 @@ def create_exception():
     
     pkg.is_exception = True
     pkg.status = 'exception'
+
+    if pkg.zone_id:
+        zone = Zone.query.get(pkg.zone_id)
+        if zone and zone.verified:
+            zone.verified = False
+            zone.verified_at = None
     
     db.session.add(exception)
     db.session.commit()
@@ -475,8 +521,23 @@ def plan_delivery():
     
     route = tsp_optimization(zone, packages)
     
+    old_routes = DeliveryRoute.query.filter_by(
+        zone_id=zone_id,
+        date=date.today()
+    ).all()
+
+    old_courier_ids = set()
+    for old_route in old_routes:
+        if old_route.courier_id != zone.courier_id:
+            old_courier_ids.add(old_route.courier_id)
+
+    for old_courier_id in old_courier_ids:
+        Package.query.filter(
+            Package.zone_id == zone_id,
+            Package.courier_id == old_courier_id
+        ).update({'delivery_order': None, 'status': 'sorted', 'courier_id': zone.courier_id}, synchronize_session=False)
+
     DeliveryRoute.query.filter_by(
-        courier_id=zone.courier_id,
         zone_id=zone_id,
         date=date.today()
     ).delete()
@@ -488,9 +549,13 @@ def plan_delivery():
         total_distance=route['total_distance'],
         estimated_duration=route['estimated_duration'],
         package_count=len(packages),
-        route_order=str(route['order'])
+        route_order=str(route['order']),
+        status='pending'
     )
     db.session.add(route_record)
+
+    zone.verified = False
+    zone.verified_at = None
     
     Package.query.filter(
         Package.zone_id == zone_id,
@@ -553,6 +618,7 @@ def plan_delivery():
             'package_count': len(packages),
             'total_distance': round(route['total_distance'], 2),
             'estimated_duration': round(route['estimated_duration'], 1),
+            'status': 'pending',
             'depot': {'lat': depot_lat, 'lng': depot_lng},
             'coordinates': route_coords,
             'stops': route_details_with_eta
@@ -687,7 +753,8 @@ def get_daily_report():
         zone_stats.append({
             'zone_id': zone.id,
             'zone_name': zone.name,
-            'package_count': count
+            'package_count': count,
+            'verified': zone.verified
         })
     
     pending_count = Package.query.filter(Package.zone_id.is_(None)).count()
@@ -695,6 +762,10 @@ def get_daily_report():
         db.func.date(ExceptionRecord.created_at) == today
     ).count()
     
+    verified_zones = Zone.query.filter_by(verified=True).count()
+    total_zones = Zone.query.count()
+    verification_progress = round(verified_zones / total_zones * 100, 1) if total_zones > 0 else 0
+
     return jsonify({
         'date': today.strftime('%Y-%m-%d'),
         'total_packages': total_packages,
@@ -703,7 +774,10 @@ def get_daily_report():
         'total_distance': round(total_distance, 2),
         'total_duration': round(total_duration, 1),
         'zone_stats': zone_stats,
-        'courier_stats': courier_stats
+        'courier_stats': courier_stats,
+        'verified_zones': verified_zones,
+        'total_zones': total_zones,
+        'verification_progress': verification_progress
     })
 
 
@@ -724,7 +798,10 @@ def update_daily_report():
     report.sorted_packages = sorted_pkgs
     report.pending_packages = pending
     report.exception_count = exceptions
-    
+
+    report.verified_zones = Zone.query.filter_by(verified=True).count()
+    report.total_zones = Zone.query.count()
+
     db.session.commit()
 
 
@@ -742,20 +819,22 @@ def export_sorting_all():
         header_font = Font(bold=True, color='FFFFFF')
         header_fill = PatternFill(start_color=zone.color.replace('#', ''), end_color=zone.color.replace('#', ''), fill_type='solid')
         
-        ws.append(['运单号', '收件人地址', '邮政编码', '状态', '派送员'])
+        ws.append(['运单号', '收件人地址', '邮政编码', '状态', '派送员', '复核状态'])
         for cell in ws[1]:
             cell.font = header_font
             cell.fill = header_fill
             cell.alignment = Alignment(horizontal='center')
         
         for pkg in packages:
-            status_text = {'pending': '待分拣', 'sorted': '已分拣', 'delivering': '派送中', 'exception': '异常', 'delivered': '已签收'}.get(pkg.status, pkg.status)
+            status_text = {'pending': '待分拣', 'sorted': '已分拣', 'delivering': '派送中', 'exception': '异常', 'delivered': '已签收', 'verified': '已复核'}.get(pkg.status, pkg.status)
+            verify_text = '已复核' if zone.verified else ''
             ws.append([
                 pkg.tracking_number,
                 pkg.recipient_address,
                 pkg.postal_code or '',
                 status_text,
-                pkg.courier.name if pkg.courier else ''
+                pkg.courier.name if pkg.courier else '',
+                verify_text
             ])
         
         for column in ws.columns:
@@ -999,7 +1078,8 @@ def get_today_routes():
             'total_distance': round(route.total_distance, 2),
             'estimated_duration': round(route.estimated_duration, 1),
             'package_count': route.package_count,
-            'route_order': route.route_order
+            'route_order': route.route_order,
+            'status': route.status or 'pending'
         }
         
         zone = route.zone
@@ -1048,6 +1128,230 @@ def get_today_routes():
         result.append(route_data)
     
     return jsonify(result)
+
+
+@main_bp.route('/api/delivery/dispatch-board', methods=['GET'])
+def get_dispatch_board():
+    today = date.today()
+    couriers = Courier.query.all()
+    today_routes = DeliveryRoute.query.filter_by(date=today).all()
+
+    routes_by_courier = {}
+    for route in today_routes:
+        routes_by_courier.setdefault(route.courier_id, []).append(route)
+
+    result = []
+    for courier in couriers:
+        courier_routes = routes_by_courier.get(courier.id, [])
+        has_route = len(courier_routes) > 0
+        route_list = []
+        total_packages = 0
+        total_distance = 0
+
+        for route in courier_routes:
+            zone = route.zone
+            stops = []
+            if route.route_order:
+                try:
+                    pkg_ids = eval(route.route_order)
+                except:
+                    pkg_ids = []
+
+                depot_lat = zone.center_lat or 39.9 if zone else 39.9
+                depot_lng = zone.center_lng or 116.4 if zone else 116.4
+                current_time = datetime.now().replace(minute=0, second=0, microsecond=0)
+                elapsed_minutes = 0
+                prev_lat, prev_lng = depot_lat, depot_lng
+
+                for i, pkg_id in enumerate(pkg_ids):
+                    pkg = Package.query.get(pkg_id)
+                    if pkg:
+                        dist = haversine_distance(prev_lat, prev_lng, pkg.latitude, pkg.longitude) if pkg.latitude and pkg.longitude else 0
+                        travel_minutes = dist / 30 * 60
+                        elapsed_minutes += travel_minutes
+                        eta = current_time + timedelta(minutes=elapsed_minutes)
+                        elapsed_minutes += 5
+                        stops.append({
+                            'order': i + 1,
+                            'tracking_number': pkg.tracking_number,
+                            'address': pkg.recipient_address,
+                            'eta': eta.strftime('%H:%M')
+                        })
+                        prev_lat, prev_lng = pkg.latitude or prev_lat, pkg.longitude or prev_lng
+
+            route_list.append({
+                'route_id': route.id,
+                'zone_name': zone.name if zone else '',
+                'status': route.status or 'pending',
+                'package_count': route.package_count,
+                'total_distance': round(route.total_distance, 2),
+                'stops': stops
+            })
+            total_packages += route.package_count
+            total_distance += route.total_distance
+
+        result.append({
+            'courier_id': courier.id,
+            'courier_name': courier.name,
+            'has_route': has_route,
+            'routes': route_list,
+            'total_packages': total_packages,
+            'total_distance': round(total_distance, 2)
+        })
+
+    return jsonify(result)
+
+
+@main_bp.route('/api/delivery/routes/<int:route_id>/reorder', methods=['PUT'])
+def reorder_route(route_id):
+    route = DeliveryRoute.query.get_or_404(route_id)
+    data = request.get_json()
+    order = data.get('order', [])
+
+    if not order:
+        return jsonify({'error': '请提供新的站点顺序'}), 400
+
+    zone = route.zone
+    depot_lat = zone.center_lat or 39.9 if zone else 39.9
+    depot_lng = zone.center_lng or 116.4 if zone else 116.4
+
+    total_distance = 0
+    prev_lat, prev_lng = depot_lat, depot_lng
+    stops = []
+    current_time = datetime.now().replace(minute=0, second=0, microsecond=0)
+    elapsed_minutes = 0
+
+    for i, pkg_id in enumerate(order):
+        pkg = Package.query.get(pkg_id)
+        if not pkg:
+            continue
+        dist = haversine_distance(prev_lat, prev_lng, pkg.latitude, pkg.longitude) if pkg.latitude and pkg.longitude else 0
+        total_distance += dist
+        travel_minutes = dist / 30 * 60
+        elapsed_minutes += travel_minutes
+        eta = current_time + timedelta(minutes=elapsed_minutes)
+        elapsed_minutes += 5
+
+        pkg.delivery_order = i + 1
+        stops.append({
+            'order': i + 1,
+            'package_id': pkg.id,
+            'tracking_number': pkg.tracking_number,
+            'address': pkg.recipient_address,
+            'latitude': pkg.latitude,
+            'longitude': pkg.longitude,
+            'distance_from_prev': round(dist, 2),
+            'eta': eta.strftime('%H:%M')
+        })
+        prev_lat, prev_lng = pkg.latitude or prev_lat, pkg.longitude or prev_lng
+
+    total_distance += haversine_distance(prev_lat, prev_lng, depot_lat, depot_lng)
+    estimated_duration = total_distance / 30 * 60 + len(order) * 5
+
+    route.route_order = str(order)
+    route.total_distance = round(total_distance, 2)
+    route.estimated_duration = round(estimated_duration, 1)
+    route.package_count = len(order)
+
+    db.session.commit()
+
+    route_coords = [[depot_lat, depot_lng]]
+    for s in stops:
+        if s['latitude'] and s['longitude']:
+            route_coords.append([s['latitude'], s['longitude']])
+    route_coords.append([depot_lat, depot_lng])
+
+    return jsonify({
+        'success': True,
+        'route': {
+            'route_id': route.id,
+            'total_distance': round(total_distance, 2),
+            'estimated_duration': round(estimated_duration, 1),
+            'package_count': len(order),
+            'coordinates': route_coords,
+            'stops': stops
+        }
+    })
+
+
+@main_bp.route('/api/delivery/routes/<int:route_id>/status', methods=['PUT'])
+def update_route_status(route_id):
+    route = DeliveryRoute.query.get_or_404(route_id)
+    data = request.get_json()
+    new_status = data.get('status')
+
+    if new_status not in ('pending', 'delivering', 'completed'):
+        return jsonify({'error': '无效的路线状态'}), 400
+
+    route.status = new_status
+
+    if new_status == 'completed':
+        if route.route_order:
+            try:
+                pkg_ids = eval(route.route_order)
+            except:
+                pkg_ids = []
+            for pkg_id in pkg_ids:
+                pkg = Package.query.get(pkg_id)
+                if pkg:
+                    pkg.status = 'delivered'
+
+    db.session.commit()
+
+    return jsonify({'success': True, 'status': new_status})
+
+
+@main_bp.route('/api/zones/<int:zone_id>/verify', methods=['POST'])
+def verify_zone(zone_id):
+    zone = Zone.query.get_or_404(zone_id)
+    zone.verified = True
+    zone.verified_at = datetime.now()
+
+    Package.query.filter_by(zone_id=zone_id, is_exception=False).update({'status': 'verified'}, synchronize_session=False)
+
+    db.session.commit()
+    update_daily_report()
+
+    return jsonify({'success': True, 'verified': True, 'verified_at': zone.verified_at.strftime('%Y-%m-%d %H:%M:%S')})
+
+
+@main_bp.route('/api/zones/<int:zone_id>/unverify', methods=['POST'])
+def unverify_zone(zone_id):
+    zone = Zone.query.get_or_404(zone_id)
+    zone.verified = False
+    zone.verified_at = None
+
+    Package.query.filter_by(zone_id=zone_id, status='verified').update({'status': 'sorted'}, synchronize_session=False)
+
+    db.session.commit()
+    update_daily_report()
+
+    return jsonify({'success': True, 'verified': False})
+
+
+@main_bp.route('/api/packages/<int:package_id>/resolve', methods=['POST'])
+def resolve_package(package_id):
+    pkg = Package.query.get_or_404(package_id)
+    data = request.get_json()
+    zone_id = data.get('zone_id')
+
+    if not zone_id:
+        return jsonify({'error': '请选择区域'}), 400
+
+    zone = Zone.query.get(zone_id)
+    if not zone:
+        return jsonify({'error': '区域不存在'}), 404
+
+    pkg.zone_id = zone.id
+    pkg.zone_name = zone.name
+    pkg.courier_id = zone.courier_id
+    pkg.status = 'sorted'
+    pkg.is_exception = False
+
+    db.session.commit()
+    update_daily_report()
+
+    return jsonify({'success': True})
 
 
 @main_bp.route('/api/packages/all', methods=['GET'])

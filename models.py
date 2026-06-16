@@ -15,6 +15,8 @@ class Zone(db.Model):
     courier_id = db.Column(db.Integer, db.ForeignKey('couriers.id'))
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
+    verified = db.Column(db.Boolean, default=False)
+    verified_at = db.Column(db.DateTime)
     courier = db.relationship('Courier', backref='zones')
     packages = db.relationship('Package', backref='zone', lazy='dynamic')
 
@@ -73,6 +75,7 @@ class DeliveryRoute(db.Model):
     estimated_duration = db.Column(db.Float, default=0)
     package_count = db.Column(db.Integer, default=0)
     route_order = db.Column(db.Text)
+    status = db.Column(db.String(20), default='pending')
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
     zone = db.relationship('Zone')
@@ -87,4 +90,6 @@ class DailyReport(db.Model):
     sorted_packages = db.Column(db.Integer, default=0)
     pending_packages = db.Column(db.Integer, default=0)
     exception_count = db.Column(db.Integer, default=0)
+    verified_zones = db.Column(db.Integer, default=0)
+    total_zones = db.Column(db.Integer, default=0)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
