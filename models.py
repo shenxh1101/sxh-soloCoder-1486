@@ -17,6 +17,7 @@ class Zone(db.Model):
 
     verified = db.Column(db.Boolean, default=False)
     verified_at = db.Column(db.DateTime)
+    verified_by = db.Column(db.String(50))
     courier = db.relationship('Courier', backref='zones')
     packages = db.relationship('Package', backref='zone', lazy='dynamic')
 
@@ -93,3 +94,16 @@ class DailyReport(db.Model):
     verified_zones = db.Column(db.Integer, default=0)
     total_zones = db.Column(db.Integer, default=0)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+
+class VerificationLog(db.Model):
+    __tablename__ = 'verification_logs'
+    id = db.Column(db.Integer, primary_key=True)
+    zone_id = db.Column(db.Integer, db.ForeignKey('zones.id'), nullable=False)
+    zone_name = db.Column(db.String(50), nullable=False)
+    action = db.Column(db.String(20), nullable=False)
+    operator = db.Column(db.String(50), default='主管')
+    reason = db.Column(db.String(100))
+    note = db.Column(db.Text)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    zone = db.relationship('Zone')

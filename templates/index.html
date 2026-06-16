@@ -581,6 +581,101 @@
         .zone-verified-badge-yes { background: #e8f5e9; color: #2e7d32; }
         .zone-verified-badge-no { background: #fff3e0; color: #e65100; }
 
+        .workload-badge {
+            display: inline-block;
+            padding: 3px 10px;
+            border-radius: 12px;
+            font-size: 11px;
+            font-weight: bold;
+            margin-left: 8px;
+        }
+        .workload-light { background: #c8e6c9; color: #2e7d32; }
+        .workload-normal { background: #bbdefb; color: #1565c0; }
+        .workload-heavy { background: #ffe0b2; color: #e65100; }
+        .workload-overload { background: #ffcdd2; color: #c62828; }
+
+        .courier-progress-bar {
+            width: 100%;
+            height: 8px;
+            background: #e0e0e0;
+            border-radius: 4px;
+            margin-top: 6px;
+            overflow: hidden;
+        }
+        .courier-progress-fill {
+            height: 100%;
+            background: linear-gradient(90deg, #667eea 0%, #764ba2 100%);
+            border-radius: 4px;
+            transition: width 0.5s ease;
+        }
+
+        .courier-stats-row {
+            display: flex;
+            justify-content: space-between;
+            font-size: 12px;
+            color: #666;
+            margin-top: 6px;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+
+        .date-picker-bar {
+            display: flex;
+            gap: 8px;
+            margin-bottom: 12px;
+            align-items: center;
+            flex-wrap: wrap;
+        }
+        .date-picker-bar label {
+            font-size: 13px;
+            color: #555;
+            font-weight: bold;
+        }
+        .date-picker-bar input {
+            padding: 6px 10px;
+            border: 1px solid #ddd;
+            border-radius: 5px;
+            font-size: 13px;
+        }
+        .date-picker-bar .btn-default {
+            background: #f5f5f5;
+            color: #333;
+            border: 1px solid #ddd;
+        }
+        .date-picker-bar .btn-default:hover {
+            background: #e8e8e8;
+        }
+
+        .verification-log-item {
+            padding: 8px 10px;
+            background: #f9f9f9;
+            border-radius: 5px;
+            margin-bottom: 6px;
+            font-size: 12px;
+            border-left: 3px solid #667eea;
+        }
+        .verification-log-time {
+            color: #667eea;
+            font-weight: bold;
+            margin-right: 6px;
+        }
+        .verification-log-action-verify {
+            color: #2e7d32;
+            font-weight: bold;
+        }
+        .verification-log-action-unverify {
+            color: #c62828;
+            font-weight: bold;
+        }
+
+        .filter-bar .form-control {
+            flex: 1;
+            padding: 6px;
+            border: 1px solid #ddd;
+            border-radius: 5px;
+            font-size: 12px;
+        }
+
         .resolve-modal-overlay {
             position: fixed;
             top: 0; left: 0; right: 0; bottom: 0;
@@ -732,11 +827,34 @@
 
             <div class="tab-content" id="tab-dispatch">
                 <h3>📋 调度看板</h3>
+                <div class="filter-bar">
+                    <select id="filter-zone" class="form-control">
+                        <option value="">全部区域</option>
+                        <option value="1">A区</option>
+                        <option value="2">B区</option>
+                        <option value="3">C区</option>
+                        <option value="4">D区</option>
+                        <option value="5">E区</option>
+                    </select>
+                    <select id="filter-status" class="form-control">
+                        <option value="">全部状态</option>
+                        <option value="pending">待出发</option>
+                        <option value="delivering">派送中</option>
+                        <option value="completed">已完成</option>
+                    </select>
+                    <button class="btn btn-primary" onclick="loadDispatchBoard()">筛选</button>
+                </div>
                 <div id="dispatchBoard"></div>
             </div>
 
             <div class="tab-content" id="tab-report">
                 <h3>📊 派送日报</h3>
+                <div class="date-picker-bar">
+                    <label>选择日期：</label>
+                    <input type="date" id="report-date" class="form-control">
+                    <button class="btn btn-primary" onclick="loadDailyReport()">查询</button>
+                    <button class="btn btn-default" onclick="document.getElementById('report-date').valueAsDate = new Date(); loadDailyReport();">今日</button>
+                </div>
                 <div id="dailyReport"></div>
             </div>
 
@@ -803,10 +921,44 @@
         let sortingSummaryData = [];
         let dragSrcIndex = null;
         let dragRouteId = null;
+        let originalStops = null;
+        let originalRouteOrder = null;
 
         document.getElementById('currentDate').textContent = new Date().toLocaleDateString('zh-CN', {
             year: 'numeric', month: 'long', day: 'numeric', weekday: 'long'
         });
+
+        function getCurrentDateString() {
+            const now = new Date();
+            const year = now.getFullYear();
+            const month = String(now.getMonth() + 1).padStart(2, '0');
+            const day = String(now.getDate()).padStart(2, '0');
+            return `${year}-${month}-${day}`;
+        }
+
+        function getWorkloadBadge(level) {
+            const map = {
+                'light': { class: 'workload-light', text: '负载充足' },
+                'normal': { class: 'workload-normal', text: '正常' },
+                'heavy': { class: 'workload-heavy', text: '较忙' },
+                'overload': { class: 'workload-overload', text: '超载!' }
+            };
+            const info = map[level] || map['normal'];
+            return `<span class="workload-badge ${info.class}">${info.text}</span>`;
+        }
+
+        function getReasonText(reason) {
+            const map = {
+                'manual': '手动操作',
+                'new_package': '新增包裹',
+                'exception': '登记异常',
+                'replan': '重新规划',
+                'boundary_change': '调整边界',
+                'courier_change': '更换派送员',
+                'resolve_pending': '待人工分配'
+            };
+            return map[reason] || reason;
+        }
 
         function initMap() {
             map = L.map('map').setView([39.9042, 116.4074], 12);
@@ -855,12 +1007,15 @@
                 }
             });
 
+            document.getElementById('report-date').valueAsDate = new Date();
+
             loadZones();
             loadPackages();
             loadCouriers();
             loadExceptions();
             loadDailyReport();
             loadTodayRoutes();
+            loadDispatchBoard();
             renderMapLegend();
         }
 
@@ -963,10 +1118,19 @@
                         const courierName = zone ? zone.courier_name : null;
                         const hasPolygon = zone && zone.polygon_coords;
                         const verified = item.verified;
+                        const isPendingZone = item.zone_id === 0;
 
-                        const verifyBtnHtml = verified
-                            ? `<button class="verify-btn verify-btn-verified" onclick="unverifyZone(${item.zone_id})" title="点击取消复核">✅ 已复核</button>`
-                            : `<button class="verify-btn verify-btn-unverified" onclick="verifyZone(${item.zone_id})" title="点击复核">☐ 未复核</button>`;
+                        let verifyBtnHtml = '';
+                        if (!isPendingZone) {
+                            if (verified) {
+                                const verifiedBy = item.verified_by || '主管';
+                                const verifiedAt = item.verified_at || '';
+                                const tooltipText = verifiedAt ? `由 ${verifiedBy} 于 ${verifiedAt} 复核` : `由 ${verifiedBy} 复核`;
+                                verifyBtnHtml = `<button class="verify-btn verify-btn-verified" onclick="unverifyZone(${item.zone_id})" title="${tooltipText}">✅ 已复核</button>`;
+                            } else {
+                                verifyBtnHtml = `<button class="verify-btn verify-btn-unverified" onclick="verifyZone(${item.zone_id})" title="点击复核">☐ 未复核</button>`;
+                            }
+                        }
 
                         li.innerHTML = `
                             <span class="zone-name">${item.zone_name}
@@ -974,7 +1138,7 @@
                             </span>
                             <span class="zone-count">${item.count}件</span>
                             ${courierName ? `<div class="courier-info">派送员: ${courierName}</div>` : ''}
-                            <div class="zone-verify-btn">${verifyBtnHtml}</div>
+                            ${!isPendingZone ? `<div class="zone-verify-btn">${verifyBtnHtml}</div>` : ''}
                         `;
                         list.appendChild(li);
                     });
@@ -1444,7 +1608,12 @@
 
         function loadTodayRoutes() {
             const courierId = document.getElementById('routeCourierFilter').value;
-            const url = courierId ? `/api/delivery/routes/today?courier_id=${courierId}` : '/api/delivery/routes/today';
+            const dateInput = document.getElementById('report-date');
+            const date = (dateInput && dateInput.value) || getCurrentDateString();
+            let url = `/api/delivery/routes/today?date=${date}`;
+            if (courierId) {
+                url += `&courier_id=${courierId}`;
+            }
 
             fetch(url)
                 .then(res => res.json())
@@ -1516,6 +1685,12 @@
             e.target.classList.add('dragging');
             e.dataTransfer.effectAllowed = 'move';
             e.dataTransfer.setData('text/plain', String(index));
+
+            const route = todayRoutesData.find(r => r.route_id === routeId);
+            if (route && route.stops) {
+                originalStops = JSON.parse(JSON.stringify(route.stops));
+                originalRouteOrder = route.route_order ? [...route.route_order] : null;
+            }
         }
 
         function onDragOver(e) {
@@ -1535,20 +1710,64 @@
             stops.splice(targetIndex, 0, draggedItem);
             const order = stops.map(s => s.package_id);
 
+            saveReorder(routeId, order, stops);
+        }
+
+        function saveReorder(routeId, order, stops) {
+            const routeIndex = todayRoutesData.findIndex(r => r.route_id === routeId);
+            if (routeIndex === -1) return;
+
+            todayRoutesData[routeIndex].stops = stops.map((s, idx) => ({
+                ...s,
+                order: idx + 1
+            }));
+            todayRoutesData[routeIndex].route_order = order;
+            loadTodayRoutes();
+
             fetch(`/api/delivery/routes/${routeId}/reorder`, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ order: order })
             }).then(res => res.json())
               .then(data => {
-                  if (data.success) {
-                      showToast('站点顺序已更新');
+                  if (data.success && data.route) {
+                      const route = todayRoutesData.find(r => r.route_id === routeId);
+                      if (route) {
+                          route.stops = data.route.stops;
+                          route.route_order = data.route.route_order;
+                          route.total_distance = data.route.total_distance;
+                          route.estimated_duration = data.route.estimated_duration;
+                          route.coordinates = data.route.coordinates;
+                      }
                       loadTodayRoutes();
                       loadDailyReport();
+                      const openBody = document.querySelector('.route-card-body.open');
+                      if (openBody) {
+                          const idx = parseInt(openBody.id.replace('route-body-', ''));
+                          const updatedRoute = todayRoutesData[idx];
+                          if (updatedRoute) {
+                              renderRouteOnMap(updatedRoute);
+                          }
+                      }
+                      showToast('站点顺序已更新');
                   } else {
-                      showAlert(data.error || '排序失败', 'error');
+                      const route = todayRoutesData.find(r => r.route_id === routeId);
+                      if (route && originalStops) {
+                          route.stops = originalStops;
+                          route.route_order = originalRouteOrder;
+                      }
                       loadTodayRoutes();
+                      showToast(`保存失败，已恢复原顺序：${data.error || '未知错误'}`);
                   }
+              })
+              .catch(error => {
+                  const route = todayRoutesData.find(r => r.route_id === routeId);
+                  if (route && originalStops) {
+                      route.stops = originalStops;
+                      route.route_order = originalRouteOrder;
+                  }
+                  loadTodayRoutes();
+                  showToast(`保存失败，已恢复原顺序：${error.message || '网络错误'}`);
               });
         }
 
@@ -1570,7 +1789,16 @@
         }
 
         function loadDispatchBoard() {
-            fetch('/api/delivery/dispatch-board')
+            const dateInput = document.getElementById('report-date');
+            const date = (dateInput && dateInput.value) || getCurrentDateString();
+            const zoneId = document.getElementById('filter-zone').value;
+            const status = document.getElementById('filter-status').value;
+
+            let url = `/api/delivery/dispatch-board?date=${date}`;
+            if (zoneId) url += `&zone_id=${zoneId}`;
+            if (status) url += `&status=${status}`;
+
+            fetch(url)
                 .then(res => res.json())
                 .then(data => {
                     const container = document.getElementById('dispatchBoard');
@@ -1582,12 +1810,27 @@
                     let html = '';
                     data.forEach(courier => {
                         const routes = courier.routes || [];
+                        const routeCount = courier.route_count || routes.length;
+                        const workHours = courier.estimated_work_hours || 0;
+                        const completedPct = courier.completion_rate || 0;
+                        const workloadLevel = courier.workload_level || 'normal';
 
                         if (routes.length === 0) {
                             html += `
                                 <div class="dispatch-courier-card">
-                                    <div class="dispatch-courier-header">🚶 ${courier.courier_name}</div>
-                                    <div style="padding:10px;">
+                                    <div class="dispatch-courier-header">
+                                        🚶 ${courier.courier_name}
+                                        ${getWorkloadBadge('light')}
+                                    </div>
+                                    <div class="dispatch-courier-body">
+                                        <div class="courier-stats-row">
+                                            <span>路线: 0条</span>
+                                            <span>工时: 0.0小时</span>
+                                        </div>
+                                        <div class="courier-progress-bar">
+                                            <div class="courier-progress-fill" style="width:0%"></div>
+                                        </div>
+                                        <div style="font-size:11px; color:#666; text-align:right; margin-top:2px;">0%</div>
                                         <div class="dispatch-empty-card">暂无路线，可安排</div>
                                     </div>
                                 </div>
@@ -1641,8 +1884,19 @@
 
                         html += `
                             <div class="dispatch-courier-card">
-                                <div class="dispatch-courier-header">🚶 ${courier.courier_name}</div>
+                                <div class="dispatch-courier-header">
+                                    🚶 ${courier.courier_name}
+                                    ${getWorkloadBadge(workloadLevel)}
+                                </div>
                                 <div class="dispatch-courier-body">
+                                    <div class="courier-stats-row">
+                                        <span>路线: ${routeCount}条</span>
+                                        <span>工时: ${workHours.toFixed(1)}小时</span>
+                                    </div>
+                                    <div class="courier-progress-bar">
+                                        <div class="courier-progress-fill" style="width:${completedPct}%"></div>
+                                    </div>
+                                    <div style="font-size:11px; color:#666; text-align:right; margin-top:2px;">${completedPct}%</div>
                                     ${routesHtml}
                                 </div>
                             </div>
@@ -1740,7 +1994,10 @@
         }
 
         function loadDailyReport() {
-            fetch('/api/daily-report')
+            const dateInput = document.getElementById('report-date');
+            const date = (dateInput && dateInput.value) || getCurrentDateString();
+
+            fetch(`/api/daily-report?date=${date}`)
                 .then(res => res.json())
                 .then(data => {
                     const report = document.getElementById('dailyReport');
@@ -1761,6 +2018,32 @@
                                     <div class="verification-progress-fill" style="width:${progressNum}%"></div>
                                 </div>
                             </div>
+                        `;
+                    }
+
+                    let verificationLogsHtml = '';
+                    const logs = data.verification_logs || [];
+                    if (logs.length > 0) {
+                        verificationLogsHtml = `
+                            <h4 style="font-size: 14px; color: #333; margin: 15px 0 10px;">📝 复核记录</h4>
+                            ${logs.map(log => {
+                                const time = log.created_at ? log.created_at.substring(11, 16) : '';
+                                const actionClass = log.action === 'verify' ? 'verification-log-action-verify' : 'verification-log-action-unverify';
+                                const actionText = log.action === 'verify' ? '✅复核' : '❌取消复核';
+                                const reasonText = getReasonText(log.reason);
+                                const operator = log.operator || '未知';
+                                const remark = log.remark || '';
+                                return `
+                                    <div class="verification-log-item">
+                                        <span class="verification-log-time">[${time}]</span>
+                                        <span>${log.zone_name}</span>
+                                        <span class="${actionClass}">${actionText}</span>
+                                        <span>${operator}</span>
+                                        <span style="color:#666;">${reasonText}</span>
+                                        ${remark ? `<span style="color:#999;">${remark}</span>` : ''}
+                                    </div>
+                                `;
+                            }).join('')}
                         `;
                     }
 
@@ -1817,6 +2100,8 @@
                                 </div>
                             `;
                         }).join('')}
+
+                        ${verificationLogsHtml}
                     `;
                 });
         }

@@ -9,9 +9,17 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment
 
 from app import db
-from models import Zone, Courier, Package, ExceptionRecord, DeliveryRoute, DailyReport
+from models import Zone, Courier, Package, ExceptionRecord, DeliveryRoute, DailyReport, VerificationLog
 
 main_bp = Blueprint('main', __name__)
+
+
+def log_verification(zone_id, zone_name, action, reason, note=None, operator='主管'):
+    log = VerificationLog(
+        zone_id=zone_id, zone_name=zone_name, action=action,
+        reason=reason, note=note, operator=operator
+    )
+    db.session.add(log)
 
 
 @main_bp.route('/')
@@ -35,7 +43,8 @@ def get_zones():
             'courier_id': zone.courier_id,
             'courier_name': zone.courier.name if zone.courier else None,
             'verified': zone.verified,
-            'verified_at': zone.verified_at.strftime('%Y-%m-%d %H:%M:%S') if zone.verified_at else None
+            'verified_at': zone.verified_at.strftime('%Y-%m-%d %H:%M:%S') if zone.verified_at else None,
+            'verified_by': zone.verified_by
         })
     return jsonify(result)
 
@@ -59,6 +68,7 @@ def update_zone_polygon(zone_id):
 
     zone.verified = False
     zone.verified_at = None
+    log_verification(zone.id, zone.name, 'unverify', 'boundary_change')
     
     db.session.commit()
     
@@ -84,6 +94,7 @@ def assign_courier_to_zone(zone_id):
         zone.courier_id = courier_id
         zone.verified = False
         zone.verified_at = None
+        log_verification(zone.id, zone.name, 'unverify', 'courier_change')
         
         packages = Package.query.filter_by(zone_id=zone_id, is_exception=False).all()
         for pkg in packages:
@@ -121,6 +132,7 @@ def rematch_all_packages():
             if pkg.zone_id != matched_zone.id and matched_zone.verified:
                 matched_zone.verified = False
                 matched_zone.verified_at = None
+                log_verification(matched_zone.id, matched_zone.name, 'unverify', 'boundary_change')
             pkg.zone_id = matched_zone.id
             pkg.zone_name = matched_zone.name
             if matched_zone.courier_id:
@@ -140,6 +152,7 @@ def rematch_all_packages():
                     if pkg.zone_id != fallback_zone.id and fallback_zone.verified:
                         fallback_zone.verified = False
                         fallback_zone.verified_at = None
+                        log_verification(fallback_zone.id, fallback_zone.name, 'unverify', 'boundary_change')
                     pkg.zone_id = fallback_zone.id
                     pkg.zone_name = fallback_zone.name
                     if fallback_zone.courier_id:
@@ -152,6 +165,7 @@ def rematch_all_packages():
                         if old_zone and old_zone.verified:
                             old_zone.verified = False
                             old_zone.verified_at = None
+                            log_verification(old_zone.id, old_zone.name, 'unverify', 'boundary_change')
                     pkg.zone_id = None
                     pkg.zone_name = None
                     pkg.courier_id = None
@@ -162,6 +176,7 @@ def rematch_all_packages():
                     if old_zone and old_zone.verified:
                         old_zone.verified = False
                         old_zone.verified_at = None
+                        log_verification(old_zone.id, old_zone.name, 'unverify', 'boundary_change')
                 pkg.zone_id = None
                 pkg.zone_name = None
                 pkg.courier_id = None
@@ -271,6 +286,7 @@ def import_packages():
                     if matched_zone.verified:
                         matched_zone.verified = False
                         matched_zone.verified_at = None
+                        log_verification(matched_zone.id, matched_zone.name, 'unverify', 'new_package')
                     pkg.zone_id = matched_zone.id
                     pkg.zone_name = matched_zone.name
                     if matched_zone.courier_id:
@@ -385,12 +401,14 @@ def get_sorting_summary():
             'zone_name': zone.name,
             'color': zone.color,
             'count': count,
-            'verified': zone.verified
+            'verified': zone.verified,
+            'verified_by': zone.verified_by,
+            'verified_at': zone.verified_at.strftime('%Y-%m-%d %H:%M:%S') if zone.verified_at else None
         })
     
     pending_count = Package.query.filter(Package.zone_id.is_(None)).count()
     result.append({
-        'zone_id': None,
+        'zone_id': 0,
         'zone_name': '待人工处理',
         'color': '#95a5a6',
         'count': pending_count
@@ -487,6 +505,7 @@ def create_exception():
         if zone and zone.verified:
             zone.verified = False
             zone.verified_at = None
+            log_verification(zone.id, zone.name, 'unverify', 'exception')
     
     db.session.add(exception)
     db.session.commit()
@@ -556,6 +575,7 @@ def plan_delivery():
 
     zone.verified = False
     zone.verified_at = None
+    log_verification(zone.id, zone.name, 'unverify', 'replan')
     
     Package.query.filter(
         Package.zone_id == zone_id,
@@ -718,7 +738,17 @@ def haversine_distance(lat1, lng1, lat2, lng2):
 
 @main_bp.route('/api/daily-report', methods=['GET'])
 def get_daily_report():
-    today = date.today()
+    date_str = request.args.get('date')
+    if date_str:
+        try:
+            query_date = datetime.strptime(date_str, '%Y-%m-%d').date()
+        except ValueError:
+            return jsonify({'error': '日期格式错误，请使用 YYYY-MM-DD'}), 400
+    else:
+        query_date = date.today()
+    
+    report = DailyReport.query.filter_by(date=query_date).first()
+    
     zones = Zone.query.all()
     zone_stats = []
     
@@ -731,7 +761,7 @@ def get_daily_report():
     
     for courier in couriers:
         pkg_count = Package.query.filter_by(courier_id=courier.id, is_exception=False).count()
-        routes = DeliveryRoute.query.filter_by(courier_id=courier.id, date=today).all()
+        routes = DeliveryRoute.query.filter_by(courier_id=courier.id, date=query_date).all()
         dist = sum(r.total_distance for r in routes)
         dur = sum(r.estimated_duration for r in routes)
         route_pkg_count = sum(r.package_count for r in routes)
@@ -759,26 +789,60 @@ def get_daily_report():
     
     pending_count = Package.query.filter(Package.zone_id.is_(None)).count()
     exception_count = ExceptionRecord.query.filter(
-        db.func.date(ExceptionRecord.created_at) == today
+        db.func.date(ExceptionRecord.created_at) == query_date
     ).count()
     
     verified_zones = Zone.query.filter_by(verified=True).count()
     total_zones = Zone.query.count()
     verification_progress = round(verified_zones / total_zones * 100, 1) if total_zones > 0 else 0
 
-    return jsonify({
-        'date': today.strftime('%Y-%m-%d'),
-        'total_packages': total_packages,
-        'pending_packages': pending_count,
-        'exception_count': exception_count,
-        'total_distance': round(total_distance, 2),
-        'total_duration': round(total_duration, 1),
-        'zone_stats': zone_stats,
-        'courier_stats': courier_stats,
-        'verified_zones': verified_zones,
-        'total_zones': total_zones,
-        'verification_progress': verification_progress
-    })
+    verification_logs_query = VerificationLog.query.filter(
+        db.func.date(VerificationLog.created_at) == query_date
+    ).order_by(VerificationLog.created_at.desc()).all()
+    
+    verification_logs = []
+    for log in verification_logs_query:
+        verification_logs.append({
+            'id': log.id,
+            'zone_id': log.zone_id,
+            'zone_name': log.zone_name,
+            'action': log.action,
+            'operator': log.operator,
+            'reason': log.reason,
+            'note': log.note,
+            'created_at': log.created_at.strftime('%Y-%m-%d %H:%M:%S')
+        })
+
+    if report:
+        return jsonify({
+            'date': query_date.strftime('%Y-%m-%d'),
+            'total_packages': report.total_packages,
+            'pending_packages': report.pending_packages,
+            'exception_count': report.exception_count,
+            'total_distance': round(total_distance, 2),
+            'total_duration': round(total_duration, 1),
+            'zone_stats': zone_stats,
+            'courier_stats': courier_stats,
+            'verified_zones': report.verified_zones,
+            'total_zones': report.total_zones,
+            'verification_progress': verification_progress,
+            'verification_logs': verification_logs
+        })
+    else:
+        return jsonify({
+            'date': query_date.strftime('%Y-%m-%d'),
+            'total_packages': 0,
+            'pending_packages': 0,
+            'exception_count': 0,
+            'total_distance': round(total_distance, 2),
+            'total_duration': round(total_duration, 1),
+            'zone_stats': zone_stats,
+            'courier_stats': courier_stats,
+            'verified_zones': 0,
+            'total_zones': 0,
+            'verification_progress': 0,
+            'verification_logs': verification_logs
+        })
 
 
 def update_daily_report():
@@ -819,7 +883,7 @@ def export_sorting_all():
         header_font = Font(bold=True, color='FFFFFF')
         header_fill = PatternFill(start_color=zone.color.replace('#', ''), end_color=zone.color.replace('#', ''), fill_type='solid')
         
-        ws.append(['运单号', '收件人地址', '邮政编码', '状态', '派送员', '复核状态'])
+        ws.append(['运单号', '收件人地址', '邮政编码', '状态', '派送员', '复核状态', '复核人', '复核时间'])
         for cell in ws[1]:
             cell.font = header_font
             cell.fill = header_fill
@@ -828,13 +892,17 @@ def export_sorting_all():
         for pkg in packages:
             status_text = {'pending': '待分拣', 'sorted': '已分拣', 'delivering': '派送中', 'exception': '异常', 'delivered': '已签收', 'verified': '已复核'}.get(pkg.status, pkg.status)
             verify_text = '已复核' if zone.verified else ''
+            verified_by = zone.verified_by if zone.verified and zone.verified_by else ''
+            verified_at = zone.verified_at.strftime('%Y-%m-%d %H:%M:%S') if zone.verified and zone.verified_at else ''
             ws.append([
                 pkg.tracking_number,
                 pkg.recipient_address,
                 pkg.postal_code or '',
                 status_text,
                 pkg.courier.name if pkg.courier else '',
-                verify_text
+                verify_text,
+                verified_by,
+                verified_at
             ])
         
         for column in ws.columns:
@@ -879,6 +947,7 @@ def export_sorting_all():
                 pass
         ws_pending.column_dimensions[column_letter].width = max_length + 2
     
+    today = date.today()
     output = io.BytesIO()
     wb.save(output)
     output.seek(0)
@@ -1059,9 +1128,17 @@ def export_route(courier_id):
 @main_bp.route('/api/delivery/routes/today', methods=['GET'])
 def get_today_routes():
     courier_id = request.args.get('courier_id', type=int)
-    today = date.today()
+    date_str = request.args.get('date')
     
-    query = DeliveryRoute.query.filter_by(date=today)
+    if date_str:
+        try:
+            query_date = datetime.strptime(date_str, '%Y-%m-%d').date()
+        except ValueError:
+            return jsonify({'error': '日期格式错误，请使用 YYYY-MM-DD'}), 400
+    else:
+        query_date = date.today()
+    
+    query = DeliveryRoute.query.filter_by(date=query_date)
     if courier_id:
         query = query.filter_by(courier_id=courier_id)
     
@@ -1132,9 +1209,27 @@ def get_today_routes():
 
 @main_bp.route('/api/delivery/dispatch-board', methods=['GET'])
 def get_dispatch_board():
-    today = date.today()
+    date_str = request.args.get('date')
+    zone_id = request.args.get('zone_id', type=int)
+    status = request.args.get('status')
+    
+    if date_str:
+        try:
+            query_date = datetime.strptime(date_str, '%Y-%m-%d').date()
+        except ValueError:
+            return jsonify({'error': '日期格式错误，请使用 YYYY-MM-DD'}), 400
+    else:
+        query_date = date.today()
+    
     couriers = Courier.query.all()
-    today_routes = DeliveryRoute.query.filter_by(date=today).all()
+    query = DeliveryRoute.query.filter_by(date=query_date)
+    
+    if zone_id:
+        query = query.filter_by(zone_id=zone_id)
+    if status:
+        query = query.filter_by(status=status)
+    
+    today_routes = query.all()
 
     routes_by_courier = {}
     for route in today_routes:
@@ -1147,6 +1242,9 @@ def get_dispatch_board():
         route_list = []
         total_packages = 0
         total_distance = 0
+        total_duration = 0
+        completed_packages = 0
+        route_count = len(courier_routes)
 
         for route in courier_routes:
             zone = route.zone
@@ -1189,6 +1287,22 @@ def get_dispatch_board():
             })
             total_packages += route.package_count
             total_distance += route.total_distance
+            total_duration += route.estimated_duration
+            
+            if route.status == 'completed':
+                completed_packages += route.package_count
+
+        estimated_work_hours = round(total_duration / 60, 1)
+        completion_rate = round(completed_packages / total_packages * 100, 0) if total_packages > 0 else 0
+        
+        if total_packages <= 5:
+            workload_level = 'light'
+        elif total_packages <= 10:
+            workload_level = 'normal'
+        elif total_packages <= 15:
+            workload_level = 'heavy'
+        else:
+            workload_level = 'overload'
 
         result.append({
             'courier_id': courier.id,
@@ -1196,7 +1310,12 @@ def get_dispatch_board():
             'has_route': has_route,
             'routes': route_list,
             'total_packages': total_packages,
-            'total_distance': round(total_distance, 2)
+            'total_distance': round(total_distance, 2),
+            'route_count': route_count,
+            'estimated_work_hours': estimated_work_hours,
+            'completed_packages': completed_packages,
+            'completion_rate': completion_rate,
+            'workload_level': workload_level
         })
 
     return jsonify(result)
@@ -1209,7 +1328,15 @@ def reorder_route(route_id):
     order = data.get('order', [])
 
     if not order:
-        return jsonify({'error': '请提供新的站点顺序'}), 400
+        return jsonify({'success': False, 'error': '请提供新的站点顺序'}), 400
+
+    try:
+        original_pkg_ids = eval(route.route_order) if route.route_order else []
+    except:
+        original_pkg_ids = []
+
+    if set(order) != set(original_pkg_ids) or len(order) != len(original_pkg_ids):
+        return jsonify({'success': False, 'error': '包裹列表与原路线不一致'}), 400
 
     zone = route.zone
     depot_lat = zone.center_lat or 39.9 if zone else 39.9
@@ -1264,10 +1391,16 @@ def reorder_route(route_id):
     return jsonify({
         'success': True,
         'route': {
-            'route_id': route.id,
+            'id': route.id,
+            'courier_id': route.courier_id,
+            'courier_name': route.courier.name if route.courier else '',
+            'zone_id': route.zone_id,
+            'zone_name': zone.name if zone else '',
+            'status': route.status or 'pending',
+            'package_count': len(order),
             'total_distance': round(total_distance, 2),
             'estimated_duration': round(estimated_duration, 1),
-            'package_count': len(order),
+            'route_order': str(order),
             'coordinates': route_coords,
             'stops': stops
         }
@@ -1306,13 +1439,15 @@ def verify_zone(zone_id):
     zone = Zone.query.get_or_404(zone_id)
     zone.verified = True
     zone.verified_at = datetime.now()
+    zone.verified_by = '主管'
+    log_verification(zone.id, zone.name, 'verify', 'manual')
 
     Package.query.filter_by(zone_id=zone_id, is_exception=False).update({'status': 'verified'}, synchronize_session=False)
 
     db.session.commit()
     update_daily_report()
 
-    return jsonify({'success': True, 'verified': True, 'verified_at': zone.verified_at.strftime('%Y-%m-%d %H:%M:%S')})
+    return jsonify({'success': True, 'verified': True, 'verified_by': zone.verified_by, 'verified_at': zone.verified_at.strftime('%Y-%m-%d %H:%M:%S')})
 
 
 @main_bp.route('/api/zones/<int:zone_id>/unverify', methods=['POST'])
@@ -1320,6 +1455,7 @@ def unverify_zone(zone_id):
     zone = Zone.query.get_or_404(zone_id)
     zone.verified = False
     zone.verified_at = None
+    log_verification(zone.id, zone.name, 'unverify', 'manual')
 
     Package.query.filter_by(zone_id=zone_id, status='verified').update({'status': 'sorted'}, synchronize_session=False)
 
@@ -1341,6 +1477,11 @@ def resolve_package(package_id):
     zone = Zone.query.get(zone_id)
     if not zone:
         return jsonify({'error': '区域不存在'}), 404
+
+    if zone.verified:
+        zone.verified = False
+        zone.verified_at = None
+        log_verification(zone.id, zone.name, 'unverify', 'resolve_pending')
 
     pkg.zone_id = zone.id
     pkg.zone_name = zone.name
@@ -1373,4 +1514,35 @@ def get_all_packages():
             'courier_name': pkg.courier.name if pkg.courier else None,
             'delivery_order': pkg.delivery_order
         })
+    return jsonify(result)
+
+
+@main_bp.route('/api/verification-logs', methods=['GET'])
+def get_verification_logs():
+    date_str = request.args.get('date')
+    
+    query = VerificationLog.query
+    
+    if date_str:
+        try:
+            query_date = datetime.strptime(date_str, '%Y-%m-%d').date()
+            query = query.filter(db.func.date(VerificationLog.created_at) == query_date)
+        except ValueError:
+            return jsonify({'error': '日期格式错误，请使用 YYYY-MM-DD'}), 400
+    
+    logs = query.order_by(VerificationLog.created_at.desc()).all()
+    result = []
+    
+    for log in logs:
+        result.append({
+            'id': log.id,
+            'zone_id': log.zone_id,
+            'zone_name': log.zone_name,
+            'action': log.action,
+            'operator': log.operator,
+            'reason': log.reason,
+            'note': log.note,
+            'created_at': log.created_at.strftime('%Y-%m-%d %H:%M:%S')
+        })
+    
     return jsonify(result)
